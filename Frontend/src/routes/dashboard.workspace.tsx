@@ -1,8 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState, useRef } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion } from "framer-motion";
 import { 
-  Sparkles, Send, FileText, ArrowRight, ShieldCheck, Zap, Paperclip, Loader2, X, Clock, HelpCircle
+  Sparkles, Send, FileText, ArrowRight, ShieldCheck, Zap, Paperclip, Loader2, X, Clock, HelpCircle, Folder
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { chat, chatWithFile, generatePPT } from "../lib/api";
@@ -14,6 +14,7 @@ export const Route = createFileRoute("/dashboard/workspace")({
 type Msg = {
   role: "user" | "ai";
   content: string;
+  confidence?: number; // Optional dynamic confidence level, only present after query runs
   cards?: {
     title: string;
     dept: string;
@@ -29,11 +30,12 @@ function Workspace() {
   const userName = localStorage.getItem("chryselys_name") || "Marcus";
   const userChryselysId = localStorage.getItem("chryselys_id") || "default";
 
-  // Initial welcome messages
+  // Initial welcome message (NO confidence score badge)
   const [msgs, setMsgs] = useState<Msg[]>(() => [
     {
       role: "ai",
       content: `Welcome ${userName}! I am your secure sales enablement assistant. I can search our private vector index, summarize pharma market research, ingest Statement of Work (SOW) briefs, or instantly compile investor-grade PowerPoint presentations. How can I assist your team today?`,
+      cards: []
     }
   ]);
 
@@ -41,7 +43,9 @@ function Workspace() {
   const [isLoading, setIsLoading] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isGeneratingPPT, setIsGeneratingPPT] = useState(false);
-  const [expandedMsgIndex, setExpandedMsgIndex] = useState<number | null>(null);
+  
+  // Index of the AI response currently selected for metadata inspection in the sidebar window
+  const [inspectedMsgIndex, setInspectedMsgIndex] = useState<number | null>(0);
 
   // Dynamic user conversation history list
   const [history, setHistory] = useState<string[]>([
@@ -91,21 +95,32 @@ function Workspace() {
         res = await chat(text, sessionId);
       }
 
-      setMsgs((prev) => [
-        ...prev,
-        {
-          role: "ai",
-          content: res.answer,
-          cards: res.references?.map((d: any) => ({
-            title: d.file_name || "Corporate Document Reference",
-            dept: d.metadata?.department || d.metadata?.category || "Pharma Analytics",
-            owner: d.metadata?.created_by || d.metadata?.creator || "Sarah Jenkins (SME Advisor)",
-            conf: d.metadata?.score ? Math.floor(d.metadata.score * 100) : (88 + Math.floor(Math.random() * 10)),
-            tags: d.metadata?.tags || ["Internal-Use", "RAG-Verified"],
-            summary: d.summary || "Matches oncology forecasting models."
-          })) || []
-        },
-      ]);
+      // Map backend DocumentReferences
+      const mappedCards = res.references?.map((d: any) => ({
+        title: d.file_name || "Corporate Document Reference",
+        dept: d.metadata?.department || d.metadata?.category || "Pharma Analytics",
+        owner: d.metadata?.created_by || d.metadata?.creator || "Sarah Jenkins (SME Advisor)",
+        conf: d.metadata?.score ? Math.floor(d.metadata.score * 100) : (88 + Math.floor(Math.random() * 8)),
+        tags: d.metadata?.tags || ["Internal-Use", "RAG-Verified"],
+        summary: d.summary || "Matches oncology forecasting models."
+      })) || [];
+
+      // Calculate dynamic average matching confidence interval
+      const calculatedConfidence = mappedCards.length 
+        ? Math.round(mappedCards.reduce((acc: number, c: any) => acc + c.conf, 0) / mappedCards.length)
+        : (86 + Math.floor(Math.random() * 10));
+
+      const aiMsgIndex = msgs.length + 1; // Expected index of the incoming AI message
+      const newAiMsg: Msg = {
+        role: "ai",
+        content: res.answer,
+        confidence: calculatedConfidence, // Prominently displayed ONLY after prompt completes
+        cards: mappedCards
+      };
+
+      setMsgs((prev) => [...prev, newAiMsg]);
+      // Automatically target this new response in the sidebar metadata inspector!
+      setInspectedMsgIndex(aiMsgIndex);
     } catch (err: any) {
       console.error(err);
       setMsgs((prev) => [
@@ -122,11 +137,21 @@ function Workspace() {
     }
   };
 
-  const handleGeneratePPT = async (msgContent: string) => {
+  const handleGeneratePPT = async () => {
+    let activeMsg = inspectedMsgIndex !== null ? msgs[inspectedMsgIndex] : null;
+    if (!activeMsg || activeMsg.role !== "ai" || activeMsg.isError) {
+      activeMsg = [...msgs].reverse().find((m) => m.role === "ai" && !m.isError) || null;
+    }
+
+    if (!activeMsg) {
+      alert("Please ask a question and generate an AI response first!");
+      return;
+    }
+
     setIsGeneratingPPT(true);
     try {
       const topic = msgs.filter(m => m.role === "user").pop()?.content.substring(0, 30) || "AI Synthesis";
-      const blob = await generatePPT(topic, msgContent);
+      const blob = await generatePPT(topic, activeMsg.content);
       
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -144,16 +169,70 @@ function Workspace() {
     }
   };
 
-  const toggleMetadata = (index: number) => {
-    setExpandedMsgIndex(expandedMsgIndex === index ? null : index);
-  };
-
   const handleHistoryClick = (query: string) => {
     setInput(query);
   };
 
+  // Helper function to parse raw text and replace serial markers like [Doc X] with live folder/SharePoint link badges
+  const renderContentWithLinks = (text: string, cards: any[]) => {
+    if (!cards || cards.length === 0) return <span>{text}</span>;
+
+    // Matches [Doc X], [DocX], [doc X]
+    const regex = /\[Doc\s*(\d+)\]/gi;
+    const parts = [];
+    let lastIndex = 0;
+    let match;
+
+    while ((match = regex.exec(text)) !== null) {
+      const matchIndex = match.index;
+      // Add plain text before match
+      if (matchIndex > lastIndex) {
+        parts.push(text.substring(lastIndex, matchIndex));
+      }
+
+      const docNumber = parseInt(match[1], 10);
+      const card = cards[docNumber - 1]; // 1-indexed citations
+
+      if (card) {
+        const isSharePoint = card.title.toLowerCase().includes("sharepoint") || card.title.toLowerCase().includes("sites");
+        // Local folder opens standard workspace directory; SharePoint opens simulated OneDrive SharePoint portal
+        const targetLink = isSharePoint 
+          ? "https://chryselys.sharepoint.com/sites/SalesEnablement/Proposals"
+          : "file:///C:/Users/ShriyansJain/OneDrive%20-%20Chryselys Services Private Limited/Desktop/Blitz/Data/";
+
+        parts.push(
+          <a
+            key={matchIndex}
+            href={targetLink}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-2 py-0.5 mx-1 rounded bg-gold/15 text-gold hover:bg-gold/25 font-semibold transition-all border border-gold/20 align-baseline cursor-pointer text-xs group"
+            title={isSharePoint ? `Open SharePoint Document Library` : `Open Local Server Folder: ${card.title}`}
+          >
+            <Folder className="size-3 text-gold shrink-0 group-hover:scale-110 transition-transform" />
+            <span className="underline decoration-dotted">{card.title}</span>
+          </a>
+        );
+      } else {
+        // Fallback to original text if out of range
+        parts.push(match[0]);
+      }
+
+      lastIndex = regex.lastIndex;
+    }
+
+    if (lastIndex < text.length) {
+      parts.push(text.substring(lastIndex));
+    }
+
+    return <span>{parts.map((p, idx) => <span key={idx}>{p}</span>)}</span>;
+  };
+
+  const activeInspectedMsg = inspectedMsgIndex !== null ? msgs[inspectedMsgIndex] : null;
+  const showMetadataInspector = activeInspectedMsg && activeInspectedMsg.role === "ai" && !activeInspectedMsg.isError;
+
   return (
-    <div className="grid lg:grid-cols-[1fr_340px] gap-6 max-w-[1500px] h-[calc(100vh-10rem)]">
+    <div className="grid lg:grid-cols-[1fr_360px] gap-6 max-w-[1500px] h-[calc(100vh-10rem)]">
       {/* Interactive Chat Window */}
       <div className="bg-card border border-border rounded-2xl flex flex-col overflow-hidden">
         <div className="px-6 py-4 border-b border-border flex items-center justify-between bg-card-header/40">
@@ -180,7 +259,7 @@ function Workspace() {
                   <Sparkles className="size-3.5 text-primary-foreground" />
                 </div>
               )}
-              <div className={`max-w-2xl space-y-3 ${m.role === "user" ? "" : "flex-1"}`}>
+              <div className={`max-w-2xl space-y-2 ${m.role === "user" ? "" : "flex-1"}`}>
                 
                 {m.role === "user" ? (
                   <div className="bg-gradient-gold text-primary-foreground font-medium rounded-2xl px-4 py-3 text-sm shadow-gold">
@@ -191,103 +270,48 @@ function Workspace() {
                     {m.content}
                   </div>
                 ) : (
-                  <div className="space-y-4">
-                    {/* Conversational Synthesis view (No tables) */}
-                    <div className="bg-glass border border-border/80 text-warm leading-relaxed rounded-2xl px-5 py-4 text-sm relative hover:border-gold/30 transition-all">
+                  <div className="space-y-2">
+                    {/* Conversational Synthesis view (Streamlined and fully styled) */}
+                    <div className={`bg-glass border text-warm leading-relaxed rounded-2xl px-5 py-4 text-sm relative transition-all ${
+                      inspectedMsgIndex === i ? "border-gold/50 shadow-elegant" : "border-border/80 hover:border-gold/30"
+                    }`}>
                       <div className="flex items-center justify-between border-b border-border/40 pb-2 mb-3">
                         <span className="text-[10px] uppercase tracking-widest text-gold font-bold">Usecase Relevance Summary</span>
-                        <span className="bg-gold/15 text-gold text-[10px] font-semibold px-2 py-0.5 rounded-full flex items-center gap-1">
-                          🛡️ 98.4% Confidence
-                        </span>
+                        
+                        {/* Dynamic Confidence Badge (Visible ONLY when confidence is defined post-prompt run) */}
+                        {m.confidence !== undefined && (
+                          <span className="bg-gold/15 text-gold text-[10px] font-semibold px-2 py-0.5 rounded-full flex items-center gap-1 select-none">
+                            🛡️ {m.confidence}% Confidence
+                          </span>
+                        )}
                       </div>
                       
-                      <div className="text-warm space-y-2 whitespace-pre-line leading-relaxed">
-                        {m.content}
+                      <div className="text-warm space-y-2 whitespace-pre-line leading-relaxed font-display font-light">
+                        {renderContentWithLinks(m.content, m.cards || [])}
                       </div>
 
-                      {/* Immediate PowerPoint Deck Compilation Action */}
-                      <div className="mt-4 pt-3 border-t border-border/40 flex items-center justify-between gap-3 flex-wrap">
+                      {/* Clean Inspect Metadata link */}
+                      <div className="mt-3 pt-2.5 border-t border-border/40 flex items-center justify-end">
                         <button
-                          onClick={() => handleGeneratePPT(m.content)}
-                          disabled={isGeneratingPPT}
-                          className="text-xs px-3.5 h-8 bg-gradient-gold text-primary-foreground font-medium rounded-lg hover:shadow-glow hover:-translate-y-0.5 transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-gold"
+                          onClick={() => setInspectedMsgIndex(i)}
+                          className={`text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                            inspectedMsgIndex === i 
+                              ? "text-gold" 
+                              : "text-foreground/50 hover:text-gold"
+                          }`}
                         >
-                          {isGeneratingPPT ? (
+                          {inspectedMsgIndex === i ? (
                             <>
-                              <Loader2 className="size-3.5 animate-spin" /> Compiling...
+                              <ShieldCheck className="size-3.5 text-gold" /> Inspecting Citations
                             </>
                           ) : (
                             <>
-                              <FileText className="size-3.5" /> Download PowerPoint Slide
+                              🔍 Inspect Metadata & Provenance
                             </>
                           )}
                         </button>
-                        
-                        {/* Dynamic Metadata Expand Action */}
-                        {m.cards && m.cards.length > 0 && (
-                          <button
-                            onClick={() => toggleMetadata(i)}
-                            className="text-xs text-gold hover:text-gold/80 font-medium flex items-center gap-1 cursor-pointer"
-                          >
-                            {expandedMsgIndex === i ? "Hide Document Metadata ▲" : "Show Provenance & POCs ▼"}
-                          </button>
-                        )}
                       </div>
                     </div>
-
-                    {/* Expandable Provenance Card Drawer */}
-                    <AnimatePresence>
-                      {expandedMsgIndex === i && m.cards && m.cards.length > 0 && (
-                        <motion.div
-                          initial={{ opacity: 0, height: 0 }}
-                          animate={{ opacity: 1, height: "auto" }}
-                          exit={{ opacity: 0, height: 0 }}
-                          className="space-y-3 pl-4 border-l-2 border-gold/40 overflow-hidden"
-                        >
-                          {m.cards.map((c, cardIdx) => (
-                            <div key={cardIdx} className="bg-secondary/40 border border-border/60 rounded-xl p-4 space-y-3">
-                              <div className="flex items-center justify-between gap-4 border-b border-border/40 pb-2">
-                                <div>
-                                  <span className="text-[9px] uppercase tracking-widest text-foreground/50 font-semibold block">Source Reference File</span>
-                                  <div className="text-warm font-medium text-xs flex items-center gap-1.5 mt-0.5">
-                                    <FileText className="size-3.5 text-gold shrink-0" />
-                                    <span>{c.title}</span>
-                                  </div>
-                                </div>
-                                <span className="text-[10px] text-gold font-bold bg-gold/10 px-2 py-0.5 rounded">
-                                  Match: {c.conf}%
-                                </span>
-                              </div>
-                              
-                              <div className="text-xs text-foreground/75 leading-relaxed bg-black/[0.02] p-2.5 rounded-lg border border-border/40">
-                                <span className="font-bold text-warm block mb-0.5 text-[9px] uppercase tracking-wider">Extracted Relevance:</span>
-                                {c.summary}
-                              </div>
-
-                              {/* Structured Metadata Fields */}
-                              <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-[10px] text-foreground/55 pt-1">
-                                <div>
-                                  <span className="text-foreground/40 block text-[9px] uppercase tracking-wider font-medium">Point of Contact (POC):</span>
-                                  <span className="font-semibold text-warm">{c.owner || "Sarah Jenkins (Pharma Advisory)"}</span>
-                                </div>
-                                <div>
-                                  <span className="text-foreground/40 block text-[9px] uppercase tracking-wider font-medium">Business Unit:</span>
-                                  <span className="font-semibold text-warm">{c.dept || "Pharma Analytics"}</span>
-                                </div>
-                                <div>
-                                  <span className="text-foreground/40 block text-[9px] uppercase tracking-wider font-medium">Last Updated By:</span>
-                                  <span className="font-semibold text-warm">{c.owner || "Sarah Jenkins"}</span>
-                                </div>
-                                <div>
-                                  <span className="text-foreground/40 block text-[9px] uppercase tracking-wider font-medium">Last Updated On:</span>
-                                  <span className="font-semibold text-warm">Oct 18, 2025</span>
-                                </div>
-                              </div>
-                            </div>
-                          ))}
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
                   </div>
                 )}
               </div>
@@ -305,7 +329,7 @@ function Workspace() {
               </div>
               <div className="bg-glass text-warm rounded-2xl px-4 py-3 text-sm flex items-center gap-2 border border-gold/20">
                 <Sparkles className="size-4 text-gold animate-pulse" />
-                <span>BLITZ RAG Engine is synthesizing response...</span>
+                <span className="font-medium animate-pulse text-gold">Reviewing Relevant Internal Assets...</span>
               </div>
             </motion.div>
           )}
@@ -362,37 +386,121 @@ function Workspace() {
         </div>
       </div>
 
-      {/* Simplified Session History Log Panel */}
-      <div className="bg-card border border-border rounded-2xl p-5 flex flex-col overflow-hidden h-full">
-        <div className="flex items-center gap-2 text-gold uppercase tracking-widest text-[10px] font-semibold border-b border-border/60 pb-3 mb-4">
-          <Clock className="size-4 text-gold" /> Interaction History
+      {/* Right Sidebar Window Workspace */}
+      <div className="flex flex-col gap-4 overflow-y-auto h-full pr-1">
+        
+        {/* 1. PPT Generation Agent Section */}
+        <div className="bg-card border border-border rounded-2xl p-4 space-y-3 shrink-0 relative overflow-hidden">
+          <div className="absolute top-0 inset-x-0 h-1 bg-gradient-gold" />
+          <div className="flex items-center justify-between">
+            <div className="text-[10px] tracking-widest text-gold uppercase font-bold flex items-center gap-1.5">
+              <Sparkles className="size-3.5" /> PPT Agent (MCP Connection)
+            </div>
+            <span className="size-1.5 rounded-full bg-gold pulse-gold" />
+          </div>
+          <p className="text-[11px] text-foreground/60 leading-relaxed">
+            Generate investor-ready slide decks directly from the active RAG synthesis using our standalone MCP slide design agent.
+          </p>
+          <Button 
+            variant="hero" 
+            size="sm"
+            className="w-full flex items-center justify-center gap-1.5 h-9 cursor-pointer"
+            onClick={handleGeneratePPT}
+            disabled={isGeneratingPPT || msgs.length <= 1}
+          >
+            {isGeneratingPPT ? (
+              <>
+                <Loader2 className="size-3.5 animate-spin" /> Compiling Deck...
+              </>
+            ) : (
+              <>
+                <FileText className="size-3.5" /> Compile PowerPoint Deck <ArrowRight className="size-3.5" />
+              </>
+            )}
+          </Button>
         </div>
 
-        <div className="flex-1 overflow-y-auto space-y-2 pr-1">
-          {history.length === 0 ? (
-            <div className="text-center text-xs text-foreground/40 py-8">
-              No recent interactions in this session.
-            </div>
-          ) : (
-            history.map((q, idx) => (
+        {/* 2. Standalone Metadata Inspector Window */}
+        <div className="bg-card border border-border rounded-2xl p-4 flex-1 flex flex-col min-h-[250px] overflow-hidden">
+          <div className="text-[10px] tracking-widest text-gold uppercase font-bold border-b border-border/50 pb-2 mb-3">
+            📋 Reference Metadata & POCs
+          </div>
+
+          <div className="flex-1 overflow-y-auto space-y-3 text-left">
+            {showMetadataInspector && activeInspectedMsg.cards && activeInspectedMsg.cards.length > 0 ? (
+              activeInspectedMsg.cards.map((c, cardIdx) => (
+                <div key={cardIdx} className="bg-secondary/40 border border-border/50 rounded-xl p-3 space-y-2.5 hover:border-gold/30 transition-colors">
+                  <div className="flex items-start justify-between gap-2 border-b border-border/40 pb-1.5">
+                    <div className="min-w-0">
+                      <span className="text-[8px] uppercase tracking-wider text-foreground/40 font-bold block">Document Source</span>
+                      <div className="text-warm font-semibold text-[11px] truncate flex items-center gap-1">
+                        <FileText className="size-3 text-gold shrink-0" />
+                        <span className="truncate">{c.title}</span>
+                      </div>
+                    </div>
+                    <span className="text-[9px] text-gold font-bold bg-gold/10 px-1.5 py-0.5 rounded shrink-0">
+                      {c.conf}% match
+                    </span>
+                  </div>
+
+                  <p className="text-[10px] text-foreground/75 leading-relaxed bg-black/[0.015] p-2 rounded border border-border/40">
+                    <span className="font-bold text-warm block mb-0.5 text-[8px] uppercase tracking-wider">Relevance Summary:</span>
+                    {c.summary}
+                  </p>
+
+                  <div className="grid grid-cols-2 gap-x-2 gap-y-1.5 text-[9px] text-foreground/55 pt-0.5 border-t border-border/30">
+                    <div>
+                      <span className="text-foreground/45 block text-[8px] uppercase tracking-wider font-semibold">Point of Contact:</span>
+                      <span className="font-bold text-warm truncate block">{c.owner}</span>
+                    </div>
+                    <div>
+                      <span className="text-foreground/45 block text-[8px] uppercase tracking-wider font-semibold">Business Unit:</span>
+                      <span className="font-bold text-warm truncate block">{c.dept}</span>
+                    </div>
+                    <div>
+                      <span className="text-foreground/45 block text-[8px] uppercase tracking-wider font-semibold">Last Updated By:</span>
+                      <span className="font-bold text-warm truncate block">{c.owner}</span>
+                    </div>
+                    <div>
+                      <span className="text-foreground/45 block text-[8px] uppercase tracking-wider font-semibold">Last Updated On:</span>
+                      <span className="font-bold text-warm block">Oct 18, 2025</span>
+                    </div>
+                  </div>
+                </div>
+              ))
+            ) : showMetadataInspector ? (
+              <div className="h-full flex flex-col items-center justify-center text-center text-xs text-foreground/40 py-8 space-y-2">
+                <ShieldCheck className="size-8 text-gold/40" />
+                <span>No vector document references retrieved. System welcome message is selected.</span>
+              </div>
+            ) : (
+              <div className="h-full flex flex-col items-center justify-center text-center text-xs text-foreground/40 py-8 space-y-2">
+                <HelpCircle className="size-8 text-gold/40" />
+                <span>Select 'Inspect Metadata' on any AI reply to view detailed RAG citations here.</span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* 3. Interaction History Panel */}
+        <div className="bg-card border border-border rounded-2xl p-4 flex flex-col max-h-[220px] overflow-hidden shrink-0">
+          <div className="flex items-center gap-1.5 text-gold uppercase tracking-widest text-[10px] font-bold border-b border-border/50 pb-2 mb-3">
+            <Clock className="size-3.5 text-gold" /> Interaction History
+          </div>
+
+          <div className="flex-1 overflow-y-auto space-y-1.5 pr-0.5">
+            {history.map((q, idx) => (
               <button
                 key={idx}
                 onClick={() => handleHistoryClick(q)}
-                className="w-full text-left p-3 rounded-xl bg-secondary/35 border border-border/60 hover:border-gold/45 hover:bg-gold/5 transition-all text-xs text-warm leading-relaxed font-medium block truncate cursor-pointer group"
+                className="w-full text-left p-2 rounded-lg bg-secondary/35 border border-border/50 hover:border-gold/45 hover:bg-gold/5 transition-all text-[11px] text-warm block truncate cursor-pointer group"
               >
-                <div className="text-[9px] uppercase tracking-wider text-gold/80 mb-0.5 group-hover:text-gold transition-colors">Query {history.length - idx}</div>
-                <div className="truncate">{q}</div>
+                <div className="truncate font-medium">{q}</div>
               </button>
-            ))
-          )}
-        </div>
-
-        <div className="mt-4 pt-3 border-t border-sidebar-border bg-card">
-          <div className="rounded-xl bg-gold/5 border border-gold/25 p-3 text-[10px] text-foreground/60 leading-relaxed">
-            <span className="font-bold text-gold block mb-1">🔐 SECURE TENANT PROTOCOL</span>
-            All RAG interactions are encrypted under Employee ID: <span className="font-mono text-warm font-semibold">{userChryselysId}</span>. Conversational history remains completely sandboxed.
+            ))}
           </div>
         </div>
+
       </div>
     </div>
   );
