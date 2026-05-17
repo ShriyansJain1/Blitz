@@ -38,6 +38,11 @@ def parse_docx(file_path: str) -> Dict[str, Any]:
     text = "\n".join([para.text for para in doc.paragraphs])
     return {"text": text, "type": "docx"}
 
+def parse_csv(file_path: str) -> Dict[str, Any]:
+    df = pd.read_csv(file_path)
+    text = df.to_csv(index=False)
+    return {"text": text, "type": "csv"}
+
 def parse_document(file_path: str) -> Dict[str, Any]:
     ext = os.path.splitext(file_path)[1].lower()
     try:
@@ -49,6 +54,8 @@ def parse_document(file_path: str) -> Dict[str, Any]:
             return parse_excel(file_path)
         elif ext in [".docx", ".doc"]:
             return parse_docx(file_path)
+        elif ext == ".csv":
+            return parse_csv(file_path)
         elif ext in [".txt", ".md"]:
             with open(file_path, "r", encoding="utf-8") as f:
                 return {"text": f.read(), "type": "txt"}
