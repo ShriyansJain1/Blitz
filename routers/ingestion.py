@@ -9,8 +9,8 @@ from langchain_core.documents import Document
 
 router = APIRouter()
 
-def process_ingestion(folder_path: str):
-    print(f"Starting ingestion for {folder_path}...")
+def process_ingestion(folder_path: str, namespace: str = "default"):
+    print(f"Starting ingestion for {folder_path} inside namespace {namespace}...")
     if not os.path.exists(folder_path):
         print(f"Folder '{folder_path}' not found.")
         return
@@ -54,7 +54,7 @@ def process_ingestion(folder_path: str):
                 
     if documents_to_upsert:
         # 4. Upsert to Pinecone
-        upsert_documents(documents_to_upsert)
+        upsert_documents(documents_to_upsert, namespace=namespace)
         print("Ingestion complete.")
     else:
         print("No documents were processed.")
@@ -62,5 +62,5 @@ def process_ingestion(folder_path: str):
 @router.post("/")
 async def trigger_ingestion(request: IngestionRequest, background_tasks: BackgroundTasks):
     # Runs the heavy ingestion job in a background thread so the API responds immediately
-    background_tasks.add_task(process_ingestion, request.folder_path)
-    return {"status": "success", "message": f"Ingestion started in background for folder: {request.folder_path}"}
+    background_tasks.add_task(process_ingestion, request.folder_path, request.namespace)
+    return {"status": "success", "message": f"Ingestion started in background for folder: {request.folder_path} inside namespace: {request.namespace}"}

@@ -2,6 +2,8 @@ from typing import TypedDict, List, Dict, Optional
 from langgraph.graph import StateGraph, END
 from services.llm import get_llm
 from services.vectorstore import get_vectorstore
+import json
+import os
 
 class AgentState(TypedDict):
     query: str
@@ -12,6 +14,7 @@ class AgentState(TypedDict):
     evaluation_score: str
     final_answer: str
     retry_count: int
+    session_id: Optional[str] # Isolates user search spaces
 
 # In-memory store for hackathon purposes
 SESSION_STORE = {}
@@ -31,7 +34,9 @@ def orchestrator_node(state: AgentState):
 def retriever_node(state: AgentState):
     """Retrieves documents from Pinecone."""
     try:
-        vectorstore = get_vectorstore()
+        # Enforce strict Pinecone Namespace isolation per session ID
+        namespace = state.get("session_id", "default")
+        vectorstore = get_vectorstore(namespace=namespace)
         
         # Mix the summary, uploaded SOW context, and the query for better semantic search
         search_query = state['query']
@@ -133,7 +138,38 @@ def build_graph():
 
 agent_executor = build_graph()
 
+USERS_MASTER_FILE = "users_master.json"
+
+def register_user_in_master(session_id: str, query: str):
+    """Registers the active Chryselys User ID inside our local master registry."""
+    try:
+        user_id = session_id.replace("session_", "")
+        
+        # Load existing registry
+        registry = {}
+        if os.path.exists(USERS_MASTER_FILE):
+            with open(USERS_MASTER_FILE, "r", encoding="utf-8") as f:
+                registry = json.load(f)
+                
+        # Register if new user
+        if user_id not in registry:
+            registry[user_id] = {
+                "user_id": user_id,
+                "first_seen": "2026-05-17T18:08:00Z",
+                "pinecone_namespace": session_id,
+                "last_query": query
+            }
+            
+            with open(USERS_MASTER_FILE, "w", encoding="utf-8") as f:
+                json.dump(registry, f, indent=4)
+            print(f"Registered new user {user_id} in users_master.json!")
+    except Exception as e:
+        print(f"Error registering user in master: {e}")
+
 def run_agent(query: str, session_id: str = "default", context_text: str = None):
+    # 0. Register user in master dataset
+    register_user_in_master(session_id, query)
+
     # 1. Load memory
     session_data = get_session_data(session_id)
     history = session_data["chat_history"]
@@ -161,7 +197,8 @@ def run_agent(query: str, session_id: str = "default", context_text: str = None)
         "retrieved_docs": [],
         "evaluation_score": "",
         "final_answer": "",
-        "retry_count": 0
+        "retry_count": 0,
+        "session_id": session_id
     }
     
     # 3. Run Agent

@@ -30,11 +30,11 @@ function Workspace() {
   const userName = localStorage.getItem("chryselys_name") || "Marcus";
   const userChryselysId = localStorage.getItem("chryselys_id") || "default";
 
-  // Initial welcome message (NO confidence score badge)
+  // Initial welcome message (Warm, business-friendly greeting)
   const [msgs, setMsgs] = useState<Msg[]>(() => [
     {
       role: "ai",
-      content: `Welcome ${userName}! I am your secure sales enablement assistant. I can search our private vector index, summarize pharma market research, ingest Statement of Work (SOW) briefs, or instantly compile investor-grade PowerPoint presentations. How can I assist your team today?`,
+      content: `Welcome ${userName}! I am BLITZ, your secure enterprise intelligence partner. I can instantly analyze your Statement of Work (SOW) briefs, query our curated capabilities repository, synthesize key business metrics, and help you compile client-ready presentation materials. How can I support your project enablement today?`,
       cards: []
     }
   ]);
@@ -47,12 +47,15 @@ function Workspace() {
   // Index of the AI response currently selected for metadata inspection in the sidebar window
   const [inspectedMsgIndex, setInspectedMsgIndex] = useState<number | null>(0);
 
-  // Dynamic user conversation history list
-  const [history, setHistory] = useState<string[]>([
-    "Oncology Demand Forecasting Q3 Analysis",
-    "Patient Adherence Benchmarking v4 Outcomes",
-    "Real-World Evidence Pipeline Briefing"
-  ]);
+  // Dynamic user-specific conversation history list from localStorage
+  const [history, setHistory] = useState<string[]>(() => {
+    try {
+      const stored = localStorage.getItem(`chryselys_history_${userChryselysId}`);
+      return stored ? JSON.parse(stored) : [];
+    } catch {
+      return [];
+    }
+  });
 
   // Maintain a stable session ID for chat history memory in backend based on Chryselys ID
   const [sessionId] = useState(() => {
@@ -83,7 +86,11 @@ function Workspace() {
 
     // Add query to interaction history dynamically
     if (text) {
-      setHistory(prev => [text, ...prev.filter(item => item !== text)].slice(0, 10));
+      setHistory(prev => {
+        const next = [text, ...prev.filter(item => item !== text)].slice(0, 10);
+        localStorage.setItem(`chryselys_history_${userChryselysId}`, JSON.stringify(next));
+        return next;
+      });
     }
 
     setIsLoading(true);

@@ -21,13 +21,13 @@ def init_pinecone():
         )
     return pc
 
-def get_vectorstore():
+def get_vectorstore(namespace: str = "default"):
     # Ensure index exists
     init_pinecone()
     embeddings = get_embeddings()
-    return PineconeVectorStore(index_name=INDEX_NAME, embedding=embeddings)
+    return PineconeVectorStore(index_name=INDEX_NAME, embedding=embeddings, namespace=namespace)
 
-def upsert_documents(documents: List[Document]):
-    vectorstore = get_vectorstore()
+def upsert_documents(documents: List[Document], namespace: str = "default"):
+    vectorstore = get_vectorstore(namespace=namespace)
     vectorstore.add_documents(documents)
-    print(f"Upserted {len(documents)} document chunks to Pinecone.")
+    print(f"Upserted {len(documents)} document chunks to Pinecone inside namespace: {namespace}.")
